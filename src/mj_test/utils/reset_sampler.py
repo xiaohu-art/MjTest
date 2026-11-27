@@ -10,7 +10,7 @@ from mjlab.utils.lab_api.math import sample_uniform
 from omegaconf import DictConfig
 
 if TYPE_CHECKING:
-    from mj_test.mdp.command import MotionLibrary
+    from mj_test.mdp.commands.teacher import MotionLibrary
 
 
 class ReturnSampler:

@@ -9,7 +9,7 @@ import torch
 
 if TYPE_CHECKING:
     from mj_test.envs.sim_env import SimEnv
-    from mj_test.mdp.command import MotionCommand
+    from mj_test.mdp.commands.teacher import MotionCommand
 
 __all__ = ["force_levels"]
 

@@ -21,18 +21,16 @@ class Actor(nn.Module):
 
     def __init__(
         self,
-        proprio_dim: int,
-        goal_dim: int,
         action_dim: int,
         encoder_dims: tuple[int, ...],
         decoder_dims: tuple[int, ...],
     ) -> None:
         super().__init__()
-        self.proprio_normalizer = EmpiricalNormalization(proprio_dim)
-        self.goal_normalizer = EmpiricalNormalization(goal_dim)
-        self.encoder = build_mlp(goal_dim, encoder_dims, FSQ_SCALARS)
+        self.proprio_normalizer = EmpiricalNormalization()
+        self.goal_normalizer = EmpiricalNormalization()
+        self.encoder = build_mlp(encoder_dims, FSQ_SCALARS)
         self.quantizer = IFSQ(FSQ_LEVELS)
-        self.decoder = build_mlp(FSQ_SCALARS + proprio_dim, decoder_dims, action_dim)
+        self.decoder = build_mlp(decoder_dims, action_dim)
 
     def forward(self, obs: TensorDict) -> torch.Tensor:
         """Computes the raw actions from the ``proprio`` and ``goal`` groups."""
@@ -54,10 +52,10 @@ class Actor(nn.Module):
 class Critic(nn.Module):
     """Value function over the normalized critic observations."""
 
-    def __init__(self, obs_dim: int, hidden_dims: tuple[int, ...]) -> None:
+    def __init__(self, hidden_dims: tuple[int, ...]) -> None:
         super().__init__()
-        self.normalizer = EmpiricalNormalization(obs_dim)
-        self.network = build_mlp(obs_dim, hidden_dims, 1)
+        self.normalizer = EmpiricalNormalization()
+        self.network = build_mlp(hidden_dims, 1)
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
         """Computes the values of shape (..., 1)."""

@@ -9,7 +9,7 @@ from mjlab.utils.lab_api.math import quat_apply_inverse
 from tensordict import TensorDict, tensorclass
 
 from mj_test.envs.env import Env
-from mj_test.mdp.command import MotionCommand
+from mj_test.mdp.commands.teacher import MotionCommand
 from mj_test.utils.forward_kinematics import GenCoords, KinematicModel, MaxCoords
 from mj_test.utils.math import projected_gravity
 

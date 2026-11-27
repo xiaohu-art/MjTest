@@ -17,8 +17,6 @@ class Dynamics(nn.Module):
 
     def __init__(
         self,
-        state_dim: int,
-        sim_ctx_dim: int,
         delta_dim: int,
         action_term: JointPositionAction,
         force_kinematics: KinematicModel,
@@ -46,15 +44,9 @@ class Dynamics(nn.Module):
             persistent=False,
         )
 
-        action_dim = action_term.dim
-        self.state_normalizer = EmpiricalNormalization(state_dim)
-        self.action_normalizer = EmpiricalNormalization(action_dim)
-
-        self.network = build_mlp(
-            state_dim + action_dim + sim_ctx_dim + self.force_scale.numel(),
-            hidden_dims,
-            delta_dim,
-        )
+        self.state_normalizer = EmpiricalNormalization()
+        self.action_normalizer = EmpiricalNormalization()
+        self.network = build_mlp(hidden_dims, delta_dim)
 
     def forward(
         self,

@@ -1,0 +1,73 @@
+# Distillation config of the velocity- and force-commanded student.
+#
+# Usage:
+#   uv run scripts/distill.py [--teacher-run <regex>] [key.sub=value ...]
+#   uv run scripts/play.py --student True [--load-run <regex>]
+
+name: Mjtest-Student-G1  # Runs log to logs/<name>/<timestamp>/.
+
+env:
+  command:
+    class_type: mj_test.mdp.commands.student:StudentCommand
+    velocity_horizon_s: 0.5
+    velocity_probability: 0.5  # Of an episode with the velocity command.
+    goal_streams:
+      body_names:
+        - pelvis
+        - left_wrist_yaw_link
+        - right_wrist_yaw_link
+        - left_ankle_roll_link
+        - right_ankle_roll_link
+      num_frames: 5
+      profile_probabilities: [0.2, 0.6, 0.2]  # Dense, intermediate, sparse.
+      gap_s: [0.1, 2.0]
+      visible_frame_probability: 0.8  # Of each frame of intermediate episodes.
+      global_probability: 0.5  # Of an episode with global targets.
+      local_probability: 0.5   # Of an episode with local targets.
+    style: 
+      num_frames: 5
+      window_s: 2.0
+      near_time_bias_power: 2.0  # Lookaheads are U(0, 1) ** power * window_s.
+      visible_frame_count_probabilities: [0.50, 0.15, 0.15, 0.10, 0.07, 0.03]  # 0 to 5.
+  curriculum:
+    force: null
+  observations:
+    masked_goal:
+      terms:
+        global:       { func: motion_global_goal_poses }
+        global_masks: { func: motion_global_goal_masks, normalize: false }
+        global_times: { func: motion_global_goal_times, normalize: false }
+        local:        { func: motion_local_goal_poses }
+        local_masks:  { func: motion_local_goal_masks, normalize: false }
+        local_times:  { func: motion_local_goal_times, normalize: false }
+        style:        { func: motion_style_poses }
+        style_masks:  { func: motion_style_masks, normalize: false }
+        velocity:      { func: motion_velocity_command, normalize: false }
+        velocity_mask: { func: motion_velocity_command_mask, normalize: false }
+        force:    { func: force_command, params: { scale: 50.0 } }  # N
+
+runner:
+  max_iterations: 100000
+  log_interval: 10
+  save_interval: 1000
+  buffer_size: 1
+
+  student:
+    history: [8, 4, 3, 2, 1]
+    latent_dim: 64
+    condition_dim: 64
+    head_dims: [512, 256, 128]
+    prior_dims: [1024, 1024, 1024]
+    posterior_dims: [1024, 1024, 1024]
+    decoder_dims: [1024, 1024, 1024]
+
+  distill:
+    num_steps: 32
+    batch_size: 4096
+    num_mini_epochs: 2
+    teacher_probability: 0.1
+    lr: 2.0e-5
+    max_grad_norm: 1.0
+    kl: { init: 1.0e-4, end: 1.0e-2, start: 500, stop: 2000, cyclical: true }
+    prior_mean_unit_norm: 0.001
+    temporal_action: 0.05

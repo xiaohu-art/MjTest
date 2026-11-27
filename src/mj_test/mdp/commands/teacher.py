@@ -384,6 +384,11 @@ class MotionCommand:
             body_ids=self.force_body_ids,
         )
 
+    def seek(self, env_ids: torch.Tensor, frame: int) -> None:
+        """Moves the reference of envs to ``frame`` without a reset, as the viewer's
+        scrubber does."""
+        self.set_time_steps(self.time_steps.index_fill(0, env_ids, frame))
+
     def reset_to_frame(self, env_ids: torch.Tensor, frame: int) -> None:
         """Places envs exactly on the reference state of one frame, without the
         reset noise."""

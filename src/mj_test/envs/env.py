@@ -33,6 +33,7 @@ class ObservationTerm:
     func: Callable[..., torch.Tensor]
     params: dict[str, Any] = field(default_factory=dict)
     noise: NoiseCfg | None = None
+    normalize: bool = True
 
 
 @dataclass
@@ -52,7 +53,10 @@ def observation_group(cfg: DictConfig) -> dict[str, ObservationTerm]:
             getattr(mdp, term.func),
             dict(term.get("params", {})),
             None if noise is None else UniformNoiseCfg(n_min=noise[0], n_max=noise[1]),
+            bool(term.get("normalize", True)),
         )
+    if not any(term.normalize for term in terms.values()):
+        raise ValueError("An observation group needs a term without normalize: false.")
     return terms
 
 
@@ -134,11 +138,19 @@ class Env(ABC):
         """
         groups = {}
         for group, terms in self.observation_groups.items():
-            values = []
+            parts: dict[str, list[torch.Tensor]] = {"normalized": [], "raw": []}
             for term in terms.values():
                 value = term.func(self, **term.params)
-                values.append(value if term.noise is None else term.noise.apply(value))
-            groups[group] = torch.cat(values, dim=-1)
+                if term.noise is not None:
+                    value = term.noise.apply(value)
+                parts["normalized" if term.normalize else "raw"].append(value)
+            if parts["raw"]:
+                groups[group] = TensorDict(
+                    {part: torch.cat(v, dim=-1) for part, v in parts.items()},
+                    batch_size=[self.num_envs],
+                )
+            else:
+                groups[group] = torch.cat(parts["normalized"], dim=-1)
         return TensorDict(groups, batch_size=[self.num_envs])
 
     @torch.compile

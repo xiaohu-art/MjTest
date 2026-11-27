@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import torch
 from torch import nn
 
 
-def build_mlp(
-    input_dim: int,
-    hidden_dims: tuple[int, ...],
-    output_dim: int,
-) -> nn.Sequential:
-    """Build an MLP: ``input_dim → (Linear → LN → GELU)* → Linear(output_dim)``."""
-    layers: list[nn.Module] = []
-    curr = input_dim
-    for h in hidden_dims:
-        layers += [nn.Linear(curr, h), nn.LayerNorm(h), nn.GELU()]
-        curr = h
-    layers.append(nn.Linear(curr, output_dim))
+def build_mlp(hidden_dims: tuple[int, ...], output_dim: int) -> nn.Sequential:
+    """Build an MLP: ``(Linear → LN → GELU)* → Linear(output_dim)``.
+    """
+    dims = (*hidden_dims, output_dim)
+    layers: list[nn.Module] = [nn.LazyLinear(dims[0])]
+    for curr, h in pairwise(dims):
+        layers += [nn.LayerNorm(curr), nn.GELU(), nn.Linear(curr, h)]
     return nn.Sequential(*layers)
 
 

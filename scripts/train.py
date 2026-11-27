@@ -18,7 +18,7 @@ from mjlab.utils.torch import configure_torch_backends
 from omegaconf import OmegaConf
 
 from mj_test.envs.sim_env import SimEnv
-from mj_test.runner.runner import Runner
+from mj_test.runner.teacher import Runner
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
 

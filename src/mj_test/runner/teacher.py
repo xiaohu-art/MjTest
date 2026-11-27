@@ -15,14 +15,14 @@ from torch.utils.tensorboard import SummaryWriter
 
 from mj_test.envs.imagination_env import ImaginationEnv
 from mj_test.envs.sim_env import SimEnv
-from mj_test.mdp.command import MotionCommand
-from mj_test.policy.learner import ActorCriticPolicyLearner
-from mj_test.policy.networks import Actor, Critic
+from mj_test.mdp.commands.teacher import MotionCommand
+from mj_test.policy.teacher.learner import ActorCriticPolicyLearner
+from mj_test.policy.teacher.networks import Actor, Critic
 from mj_test.runner.replay_buffer import ReplayBuffer
 from mj_test.utils.forward_kinematics import GenCoords, KinematicModel
 from mj_test.wm.dynamics import Dynamics
 from mj_test.wm.learner import WorldModelLearner
-from mj_test.wm.representation import delta_dim, local_state
+from mj_test.wm.representation import delta_dim
 
 
 class Ratio:
@@ -51,17 +51,10 @@ class Runner:
 
         self.obs, _ = env.reset()
         gen = GenCoords.from_entity(env.entity, env.env_origins)
-        state_dim = local_state(gen).shape[-1]
-        goal_dim = self.obs["goal"].shape[-1]
-        proprio_dim = self.obs["proprio"].shape[-1]
-        sim_ctx_dim = env.sim_context.dim
-        action_dim = env.action_term.dim
         decimation = env.decimation
 
         command = cast(MotionCommand, env.command)
         self.dynamics = Dynamics(
-            state_dim,
-            sim_ctx_dim,
             delta_dim(gen),
             env.action_term,
             KinematicModel.from_entity(
@@ -72,18 +65,19 @@ class Runner:
             hidden_dims=tuple(cfg.dynamics.hidden_dims),
         ).to(self.device)
         self.actor = Actor(
-            proprio_dim,
-            goal_dim,
-            action_dim,
+            env.action_term.dim,
             tuple(cfg.actor.encoder_dims),
             tuple(cfg.actor.decoder_dims),
         ).to(self.device)
-        self.critic = Critic(
-            self.obs["critic"].shape[-1], tuple(cfg.critic.hidden_dims)
-        ).to(self.device)
+        self.critic = Critic(tuple(cfg.critic.hidden_dims)).to(self.device)
+
+        action = env.action_term.action
+        with torch.no_grad():
+            self.dynamics(gen, action, env.sim_ctx, command.external_force_w)
+            self.actor(self.obs)
+            self.critic(self.obs["critic"])
 
         done = torch.zeros(env.num_envs, dtype=torch.bool, device=self.device)
-        action = env.action_term.action
         row = TensorDict(
             {
                 "gen": gen,
@@ -218,12 +212,7 @@ class Runner:
                 keeping the current optimizers, reset distribution and iteration.
         """
         checkpoint = torch.load(path, map_location=self.device, weights_only=True)
-        for key, value in self._metadata().items():
-            saved = checkpoint["metadata"][key]
-            if saved != value:
-                raise ValueError(
-                    f"{path} was trained with {key} {saved}, but the env has {value}."
-                )
+        self._check_metadata(path, checkpoint)
         self.dynamics.load_state_dict(self._dynamics_state(path, checkpoint))
         self.env.sim_context.load_state_dict(checkpoint["sim_context"])
         self.actor.load_state_dict(checkpoint["actor"])
@@ -265,6 +254,20 @@ class Runner:
             "body_names": list(command.body_names),
             "sim_context": [spec.name for spec in self.env.sim_context.specs],
         }
+
+    def _check_metadata(self, path: Path, checkpoint: dict[str, Any]) -> None:
+        """Raises if the checkpoint at ``path`` was trained on other names than the
+        env's."""
+        for key, value in self._metadata().items():
+            saved = checkpoint["metadata"][key]
+            if saved != value:
+                raise ValueError(
+                    f"{path} was trained with {key} {saved}, but the env has {value}."
+                )
+
+    def _env_steps_per_iteration(self) -> int:
+        """Returns the env steps that one iteration takes."""
+        return 1
 
     def _dynamics_state(
         self, path: Path, checkpoint: dict[str, Any]
@@ -308,7 +311,10 @@ class Runner:
         scalars |= self.env.pop_log()
         interval_time = sum(timer.values())
         scalars["Perf/steps_per_second"] = (
-            self.cfg.log_interval * self.env.num_envs / interval_time
+            self.cfg.log_interval
+            * self._env_steps_per_iteration()
+            * self.env.num_envs
+            / interval_time
         )
         scalars |= {f"Perf/{name}_time": value for name, value in timer.items()}
 
