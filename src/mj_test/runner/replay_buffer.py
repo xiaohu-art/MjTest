@@ -60,3 +60,29 @@ class ReplayBuffer:
         )
         storage_idx = (base + age_start[:, None] + torch.arange(L, device=dev)) % T
         return self._storage[env_idx[:, None], storage_idx]
+
+    def sample_causal(self, sequence_length: int, batch_size: int) -> TensorDict:
+        """
+        Returns:
+            The windows, with batch size (B, L) and the oldest frame first.
+        """
+        L, B, E, T = sequence_length, batch_size, self.num_envs, self.buffer_size
+        dev, n = self.device, self.num_transitions
+        if L > T:
+            raise ValueError(f"sequence_length {L} exceeds buffer_size {T}.")
+        base = self._step if n == T else 0
+        env_idx = torch.randint(E, (B,), device=dev)
+        current_age = torch.randint(n, (B,), device=dev)
+        ages = current_age[:, None] + torch.arange(L, device=dev) - (L - 1)
+        ended = (self._storage["terminated"] | self._storage["truncated"])[
+            env_idx[:, None], (base + ages.clamp(min=0)) % T
+        ]
+        # The frames of this episode: the suffix after the last earlier end.
+        valid = (ages >= 0) & ~ended
+        valid[:, -1] = True
+        in_episode = valid.flip(-1).int().cummin(dim=-1).values.flip(-1).bool()
+        first_age = torch.where(in_episode, ages, current_age[:, None]).amin(
+            dim=-1, keepdim=True
+        )
+        storage_idx = (base + torch.where(in_episode, ages, first_age)) % T
+        return self._storage[env_idx[:, None], storage_idx]

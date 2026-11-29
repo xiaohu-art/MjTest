@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import torch
-from tensordict import TensorDict
 from torch import nn
 from torch.nn.modules.lazy import LazyModuleMixin
 from torch.nn.parameter import UninitializedBuffer
@@ -24,7 +23,7 @@ class EmpiricalNormalization(LazyModuleMixin, nn.Module):
         
         Args:
             eps: Small value for stability.
-            until: If this arg is specified, the module learns input values until the sum of batch sizes exceeds it.
+            until: Stop learning once the summed batch sizes exceed it.
         """
         super().__init__()
         self.eps = eps
@@ -34,10 +33,8 @@ class EmpiricalNormalization(LazyModuleMixin, nn.Module):
         self.register_buffer("_std", UninitializedBuffer())
         self.register_buffer("count", torch.tensor(0, dtype=torch.long))
 
-    def initialize_parameters(self, x: torch.Tensor | TensorDict) -> None:  # type: ignore[override]
+    def initialize_parameters(self, x: torch.Tensor) -> None:  # type: ignore[override]
         """Creates the statistics, (1, D), from the first input's width."""
-        if isinstance(x, TensorDict):
-            x = x["normalized"]
         shape = (1, x.shape[-1])
         with torch.no_grad():
             for buffer, value in (
@@ -58,24 +55,17 @@ class EmpiricalNormalization(LazyModuleMixin, nn.Module):
         """Return the current running standard deviation."""
         return self._std.squeeze(0).clone()  # type: ignore
 
-    def forward(self, x: torch.Tensor | TensorDict) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Normalize mean and variance of values based on empirical values."""
-        if isinstance(x, TensorDict):
-            return torch.cat([self._normalize(x["normalized"]), x["raw"]], dim=-1)
-        return self._normalize(x)
-
-    def _normalize(self, x: torch.Tensor) -> torch.Tensor:
         return (x - self._mean) / (self._std + self.eps)  # type: ignore
 
     @torch.jit.unused
-    def update(self, x: torch.Tensor | TensorDict) -> None:
+    def update(self, x: torch.Tensor) -> None:
         """Learn input values (..., D) without computing the output values of them."""
         if not self.training:
             return
         if self.until is not None and self.count >= self.until:
             return
-        if isinstance(x, TensorDict):
-            x = x["normalized"]
         x = x.reshape(-1, x.shape[-1])
 
         count_x = torch.full_like(self.count, x.shape[0])  # type: ignore
@@ -83,7 +73,7 @@ class EmpiricalNormalization(LazyModuleMixin, nn.Module):
         mean_x = torch.mean(x, dim=0, keepdim=True)
 
         if torch.distributed.is_initialized():
-            # Compute the global mean first, then combine the local variances around that mean
+            # The global mean first, then the local variances around it.
             local_mean_x = mean_x
             torch.distributed.all_reduce(count_x)
             mean_sum_x = mean_x * x.shape[0]

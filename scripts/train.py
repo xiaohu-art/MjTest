@@ -18,7 +18,7 @@ from mjlab.utils.torch import configure_torch_backends
 from omegaconf import OmegaConf
 
 from mj_test.envs.sim_env import SimEnv
-from mj_test.runner.teacher import Runner
+from mj_test.runner.runner import Runner
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
 
@@ -26,13 +26,9 @@ CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs"
 @dataclass
 class TrainArgs:
     config: Path = CONFIG_DIR / "train.yaml"
-    """Config file."""
     resume: bool = False
-    """Whether to load a checkpoint before training."""
     load_run: str = ".*"
-    """Regex of the run under logs/<name> to resume. The latest match is loaded."""
     load_checkpoint: str = r"model.*\.pt"
-    """Regex of the checkpoint file in that run. The latest match is loaded."""
 
 
 def main() -> None:

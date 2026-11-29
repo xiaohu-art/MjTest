@@ -95,11 +95,14 @@ class CapturedUpdate:
 
     def __call__(self, inputs: TensorDict) -> dict[str, torch.Tensor]:
         """Runs the update on ``inputs``, with fixed keys and shapes across calls."""
-        if inputs.device is None or inputs.device.type != "cuda":
+        device = inputs.device
+        if device is None:
+            device = next(iter(inputs.values(True, True))).device
+        if device.type != "cuda":
             return self._fn(inputs)
         if self._inputs is None:
             self._inputs = inputs.clone()
-            self._stream = torch.cuda.Stream(inputs.device)
+            self._stream = torch.cuda.Stream(device)
         else:
             self._inputs.update_(inputs)
         if self._warmup > 0:

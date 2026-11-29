@@ -14,10 +14,7 @@ FSQ_LEVELS = 33
 
 
 class Actor(nn.Module):
-    """Deterministic actor with a goal encoder and a proprio-conditioned decoder.
-
-    It reads the ``proprio`` and ``goal`` observation groups.
-    """
+    """Deterministic actor with a goal encoder and a proprio-conditioned decoder."""
 
     def __init__(
         self,
@@ -35,7 +32,7 @@ class Actor(nn.Module):
     def forward(self, obs: TensorDict) -> torch.Tensor:
         """Computes the raw actions from the ``proprio`` and ``goal`` groups."""
         latent = self.quantizer(self.encoder(self.goal_normalizer(obs["goal"])))
-        proprio = self.proprio_normalizer(obs["proprio"])
+        proprio = self.proprio_normalizer(obs["proprio"]).flatten(1)
         return self.decoder(torch.cat([latent, proprio], dim=-1))
 
     def update_normalization(self, obs: TensorDict) -> None:

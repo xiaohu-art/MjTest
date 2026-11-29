@@ -1,5 +1,4 @@
-"""Curriculum terms, called by ``SimEnv._reset_idx`` before the resets, as mjlab's
-``CurriculumManager.compute``."""
+"""Curriculum terms, called by ``SimEnv._reset_idx`` before the resets."""
 
 from __future__ import annotations
 
@@ -9,7 +8,7 @@ import torch
 
 if TYPE_CHECKING:
     from mj_test.envs.sim_env import SimEnv
-    from mj_test.mdp.commands.teacher import MotionCommand
+    from mj_test.mdp.commands import MotionCommand
 
 __all__ = ["force_levels"]
 

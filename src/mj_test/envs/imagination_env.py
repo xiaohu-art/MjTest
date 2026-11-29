@@ -9,7 +9,7 @@ from mjlab.utils.lab_api.math import quat_apply_inverse
 from tensordict import TensorDict, tensorclass
 
 from mj_test.envs.env import Env
-from mj_test.mdp.commands.teacher import MotionCommand
+from mj_test.mdp.commands import MotionCommand
 from mj_test.utils.forward_kinematics import GenCoords, KinematicModel, MaxCoords
 from mj_test.utils.math import projected_gravity
 
@@ -108,6 +108,7 @@ class ImaginationEnv(Env):
         time_steps: torch.Tensor,
         force_cmd: torch.Tensor,
         prev_action: torch.Tensor,
+        history: TensorDict,
     ) -> TensorDict:
         """Starts imagined rollouts from real transitions."""
         self.dynamics.eval().requires_grad_(False)
@@ -119,6 +120,12 @@ class ImaginationEnv(Env):
         self.command.force_cmd = force_cmd
         self.action_term.action = prev_action.detach()
         self.action_term.prev_action = torch.zeros_like(prev_action)
+        self.history = {
+            group: torch.cat(
+                [history[group].detach(), self.compute_group(group)[:, None]], dim=1
+            )
+            for group in self.history_length
+        }
         return self.observations()
 
     @torch.compile
@@ -136,17 +143,14 @@ class ImaginationEnv(Env):
         self.action_term.process(action)
         reward, terms, errors = self._post_step()
         self.command.update_command()
+        self.update_history()
         error = torch.stack(list(errors.values())).amax(0)
         terminated = torch.sigmoid((error - 1.0) / self.termination_softness)
         truncated = torch.zeros_like(terminated)
         return self.observations(), reward, terminated, truncated, {"terms": terms}
 
     def _forward(self, gen: GenCoords) -> ImaginedEntityData:
-        """The imagination's ``sim.forward()``: the robot data at ``gen``.
-
-        The encoder bias comes from ``sim_ctx``, so the ``encoder_bias`` event
-        must be enabled.
-        """
+        """The imagination's ``sim.forward()``: the robot data at ``gen``."""
         num = gen.batch_size[0]
         kinematics = self.kinematics
         return ImaginedEntityData(

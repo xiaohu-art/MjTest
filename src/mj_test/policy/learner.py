@@ -79,14 +79,7 @@ def actor_objective(
 
 
 class ActorCriticPolicyLearner:
-    """Trains the actor on imagined returns and fits the critic with GAE.
-
-    Args:
-        actor: The actor.
-        critic: The critic.
-        imagination: Env that rolls the actor out in the world model.
-        cfg: The ``runner.policy`` section of the config.
-    """
+    """Trains the actor on imagined returns and fits the critic with GAE."""
 
     def __init__(
         self,
@@ -151,19 +144,14 @@ class ActorCriticPolicyLearner:
         }
 
     def _rollout(self, start: TensorDict) -> tuple[TensorDict, TensorDict]:
-        """Rolls the actor out in the imagination for ``horizon`` steps.
-
-        Returns:
-            The steps of batch size (horizon, B), holding the ``critic`` observations
-            before each step, the ``reward`` and the termination probability
-            ``done``, and the observations after the last step.
-        """
+        """Rolls the actor out in the imagination for ``horizon`` steps."""
         obs = self.imagination.reset(
             start["gen"],
             start["sim_ctx"],
             start["time_steps"],
             start["force_cmd"],
             start["prev_action"],
+            start["history"],
         )
         steps = []
         for _ in range(self.cfg.horizon):

@@ -33,7 +33,6 @@ class ObservationTerm:
     func: Callable[..., torch.Tensor]
     params: dict[str, Any] = field(default_factory=dict)
     noise: NoiseCfg | None = None
-    normalize: bool = True
 
 
 @dataclass
@@ -53,10 +52,7 @@ def observation_group(cfg: DictConfig) -> dict[str, ObservationTerm]:
             getattr(mdp, term.func),
             dict(term.get("params", {})),
             None if noise is None else UniformNoiseCfg(n_min=noise[0], n_max=noise[1]),
-            bool(term.get("normalize", True)),
         )
-    if not any(term.normalize for term in terms.values()):
-        raise ValueError("An observation group needs a term without normalize: false.")
     return terms
 
 
@@ -83,10 +79,6 @@ class Command(Protocol):
     def like(self, env: Env) -> Command: ...
 
     def log(self) -> dict[str, float]: ...
-
-    def state_dict(self) -> dict[str, Any]: ...
-
-    def load_state_dict(self, state: dict[str, Any]) -> None: ...
 
     def metrics(self) -> dict[str, torch.Tensor]: ...
 
@@ -116,6 +108,20 @@ class Env(ABC):
             group: observation_group(group_cfg)
             for group, group_cfg in cfg.observations.items()
         }
+
+        self.history_length: dict[str, int] = {}
+        self.history_index: dict[str, list[int]] = {}
+        for group, group_cfg in cfg.observations.items():
+            steps = group_cfg.get("history_steps")
+            if steps is None:
+                continue
+            steps = [int(step) for step in steps]
+            if min(steps) < 0:
+                raise ValueError(f"history_steps of '{group}' must be >= 0.")
+            length = max(steps) + 1
+            self.history_length[group] = length
+            self.history_index[group] = [length - 1 - step for step in steps]
+        self.history: dict[str, torch.Tensor] = {}  # (B, length, D) per group.
         self.max_step_reward = dt * sum(
             term.weight for term in self.rewards.values() if term.weight > 0.0
         )
@@ -132,26 +138,39 @@ class Env(ABC):
 
     @torch.compile
     def observations(self) -> TensorDict:
-        """
-        Each observation group concatenated in order.
-        Batch size (B,).
-        """
         groups = {}
-        for group, terms in self.observation_groups.items():
-            parts: dict[str, list[torch.Tensor]] = {"normalized": [], "raw": []}
-            for term in terms.values():
-                value = term.func(self, **term.params)
-                if term.noise is not None:
-                    value = term.noise.apply(value)
-                parts["normalized" if term.normalize else "raw"].append(value)
-            if parts["raw"]:
-                groups[group] = TensorDict(
-                    {part: torch.cat(v, dim=-1) for part, v in parts.items()},
-                    batch_size=[self.num_envs],
-                )
+        for group in self.observation_groups:
+            if group in self.history_index:
+                groups[group] = self.history[group][:, self.history_index[group]]
             else:
-                groups[group] = torch.cat(parts["normalized"], dim=-1)
+                groups[group] = self.compute_group(group)
         return TensorDict(groups, batch_size=[self.num_envs])
+
+    def compute_group(self, group: str) -> torch.Tensor:
+        """The current frame of an observation group, with its noise, (B, D)."""
+        values = []
+        for term in self.observation_groups[group].values():
+            value = term.func(self, **term.params)
+            values.append(value if term.noise is None else term.noise.apply(value))
+        return torch.cat(values, dim=-1)
+
+    def update_history(
+        self, fresh: torch.Tensor | None = None, shift: bool = True
+    ) -> None:
+        """Records the current frame of each group with ``history_steps``."""
+        history = {}
+        for group, length in self.history_length.items():
+            frame = self.compute_group(group)[:, None]
+            ring = self.history.get(group)
+            if ring is None:
+                history[group] = frame.repeat(1, length, 1)
+                continue
+            if shift:
+                ring = torch.cat([ring[:, 1:], frame], dim=1)
+            if fresh is not None:
+                ring = torch.where(fresh[:, None, None], frame, ring)
+            history[group] = ring
+        self.history = history
 
     @torch.compile
     def _post_step(

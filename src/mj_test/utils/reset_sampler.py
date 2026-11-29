@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import torch
 from mjlab.utils.lab_api.math import sample_uniform
 from omegaconf import DictConfig
 
 if TYPE_CHECKING:
-    from mj_test.mdp.commands.teacher import MotionLibrary
+    from mj_test.mdp.commands import MotionLibrary
 
 
 class ReturnSampler:
@@ -60,21 +60,19 @@ class ReturnSampler:
         clip_end: torch.Tensor,
         timed_out: torch.Tensor,
     ) -> torch.Tensor | None:
-        """Buffers one env step and updates the distribution every ``horizon`` steps.
+        """Buffers one env step, inputs (num_envs,), and updates the distribution
+        every ``horizon`` steps.
 
         Args:
-            bins: Bin of the reference frame of each env before the step, shape
-                (num_envs,).
-            next_bins: Bin of the reference frame after the step, shape (num_envs,).
-            rewards: Rewards of the step, shape (num_envs,).
-            terminated: Whether the episode ended in a fall, shape (num_envs,).
-            clip_end: Whether the episode reached the last frame of its clip, shape
-                (num_envs,).
-            timed_out: Whether the episode timed out, shape (num_envs,).
+            bins: Bin of each env's reference frame before the step.
+            next_bins: Bin of the reference frame after the step.
+            rewards: Rewards of the step.
+            terminated: Whether the episode ended in a fall.
+            clip_end: Whether the episode reached the last frame of its clip.
+            timed_out: Whether the episode timed out.
 
         Returns:
-            The reset distribution of shape (bin_count,) after an update, otherwise
-            None.
+            The reset distribution (bin_count,) after an update, otherwise None.
         """
         col = self._step
         self._bins[:, col] = bins
@@ -89,16 +87,6 @@ class ReturnSampler:
         self._step = 0
         self._update()
         return self._distribution()
-
-    def state_dict(self) -> dict[str, torch.Tensor]:
-        """Returns the ``value``, ``count`` and ``effort`` of every bin."""
-        return {"value": self.value, "count": self.count, "effort": self.effort}
-
-    def load_state_dict(self, state: dict[str, torch.Tensor]) -> None:
-        """Restores the bin statistics in place."""
-        self.value.copy_(state["value"])
-        self.count.copy_(state["count"])
-        self.effort.copy_(state["effort"])
 
     def _dones(self) -> torch.Tensor:
         """Returns the episode end flags of shape (num_envs, horizon)."""
@@ -224,15 +212,15 @@ class ResetSampler:
         clip_end: torch.Tensor,
         timed_out: torch.Tensor,
     ) -> None:
-        """Feeds one env step to the return estimate in ``return`` mode.
+        """Feeds one env step, inputs (num_envs,), to the return estimate in
+        ``return`` mode.
 
         Args:
-            frames: Frame that each env tracked in the step, shape (num_envs,).
-            rewards: Rewards of the step, shape (num_envs,).
-            terminated: Whether the episode ended in a fall, shape (num_envs,).
-            clip_end: Whether the episode reached the last frame of its clip, shape
-                (num_envs,).
-            timed_out: Whether the episode timed out, shape (num_envs,).
+            frames: Frame that each env tracked in the step.
+            rewards: Rewards of the step.
+            terminated: Whether the episode ended in a fall.
+            clip_end: Whether the episode reached the last frame of its clip.
+            timed_out: Whether the episode timed out.
         """
         if self._returns is None:
             return
@@ -258,17 +246,3 @@ class ResetSampler:
             "Metrics/motion/sampling_top1_prob": float(top_prob),
             "Metrics/motion/sampling_top1_bin": float(top_bin) / self.bin_count,
         }
-
-    def state_dict(self) -> dict[str, Any]:
-        """Returns the return estimate (None in ``uniform`` mode) and the weights."""
-        returns = None if self._returns is None else self._returns.state_dict()
-        return {"return_sampler": returns, "sampling_probs": self.probs}
-
-    def load_state_dict(self, state: dict[str, Any]) -> None:
-        """Restores a ``state_dict`` in ``return`` mode; ``uniform`` keeps its
-        weights."""
-        returns = state["return_sampler"]
-        if self._returns is None or returns is None:
-            return
-        self._returns.load_state_dict(returns)
-        self.set_distribution(state["sampling_probs"])

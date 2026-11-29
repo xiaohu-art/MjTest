@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -21,25 +22,68 @@ from mj_test.utils.forward_kinematics import GenCoords, KinematicModel
 from mj_test.utils.reset_sampler import ResetSampler
 
 if TYPE_CHECKING:
+    import viser
+    from mjlab.viewer.debug_visualizer import DebugVisualizer
+
     from mj_test.envs.env import Env
     from mj_test.envs.sim_env import SimEnv
 
 __all__ = ["MotionCommand", "MotionLibrary"]
 
+_DESIRED_FRAME_COLORS = ((1.0, 0.5, 0.5), (0.5, 1.0, 0.5), (0.5, 0.5, 1.0))
+_FORCE_COLOR = (1.0, 0.55, 0.0, 1.0)
+
 
 class MotionLibrary:
-    """Reference clips."""
+    """Reference clips concatenated in the configured file order."""
 
     def __init__(
-        self, motion_file: str, kinematics: KinematicModel, device: str = "cpu"
+        self,
+        motion_file: str | Sequence[str],
+        kinematics: KinematicModel,
+        device: str = "cpu",
     ) -> None:
-        with np.load(motion_file) as data:
-            states = torch.from_numpy(data["states"]).to(device)
-            self.motion_ends = torch.from_numpy(data["motion_ends"]).to(device)
-            self.motion_names: list[str] = data["motion_names"].tolist()
-            self.fps = float(data["fps"])
+        files = [motion_file] if isinstance(motion_file, str) else list(motion_file)
+        if not files:
+            raise ValueError("motion_file needs at least one NPZ file.")
+
+        frame_counts: list[int] = []
+        motion_ends: list[np.ndarray] = []
+        self.motion_names: list[str] = []
+        self.time_step_total = 0
+        for path in files:
+            with np.load(path) as data:
+                fps = float(data["fps"])
+                if frame_counts and fps != self.fps:
+                    raise ValueError(f"{path} has fps={fps}, expected {self.fps}.")
+                self.fps = fps
+                ends = data["motion_ends"]
+                frame_counts.append(int(ends[-1]))
+                motion_ends.append(ends + self.time_step_total)
+                self.motion_names.extend(data["motion_names"].tolist())
+                self.time_step_total += frame_counts[-1]
+        self.motion_ends = torch.from_numpy(np.concatenate(motion_ends)).to(device)
+
         num_joints = kinematics.default_joint_pos.shape[0]
-        self.time_step_total = states.shape[0]
+        state_dim = 13 + 2 * num_joints
+        states: torch.Tensor | None = None
+        offset = 0
+        for path, count in zip(files, frame_counts, strict=True):
+            with np.load(path) as data:
+                part = torch.from_numpy(data["states"])
+            if part.shape != (count, state_dim):
+                raise ValueError(
+                    f"{path}: expected states shape {(count, state_dim)}, "
+                    f"got {tuple(part.shape)}."
+                )
+            if states is None:
+                states = torch.empty(
+                    (self.time_step_total, state_dim), dtype=part.dtype, device=device
+                )
+            states[offset : offset + count].copy_(part)
+            offset += count
+            del part
+        assert states is not None
         root_pos, root_quat, root_lin_vel, root_ang_vel, joint_pos, joint_vel = (
             states.split([3, 4, 3, 3, num_joints, num_joints], dim=-1)
         )
@@ -78,9 +122,6 @@ class MotionCommand:
         self.body_ids = torch.tensor(body_ids, dtype=torch.long, device=env.device)
         self.anchor_id = body_ids[0]
 
-        self.goal_body_names = tuple(cfg.goal_body_names)
-        self.goal_body_idx = [self.body_names.index(b) for b in self.goal_body_names]
-
         self.force_body_names = tuple(cfg.force.body_names)
         self.force_body_ids = self.entity.find_bodies(
             self.force_body_names, preserve_order=True
@@ -108,6 +149,15 @@ class MotionCommand:
         self.sampler: ResetSampler | None = ResetSampler(
             cfg.sampler, self.motion, env.dt, n, env.max_step_reward, env.device
         )
+
+        self.viz_mode = str(cfg.viz.mode)
+        if self.viz_mode not in ("ghost", "frames"):
+            raise ValueError(f"viz.mode must be ghost or frames, got {self.viz_mode}.")
+        self.ghost_color = np.array(cfg.viz.ghost_color, dtype=np.float32)
+        self.force_length = float(cfg.viz.force_length)
+        self.debug_vis_enabled = True
+        self._ghost_model = None
+        self._scrubber_handles: tuple[Any, ...] = ()
 
     def like(self, env: Env) -> MotionCommand:
         command = copy.copy(self)
@@ -252,8 +302,7 @@ class MotionCommand:
         )
 
     def metrics(self) -> dict[str, torch.Tensor]:
-        """Tracking errors of the current step, (B,) each, keyed by log name, as
-        mjlab's ``_update_metrics``."""
+        """Tracking errors of the current step, (B,) each, keyed by log name."""
         anchor_quat, robot_anchor_quat = self.anchor_quat_w, self.robot_anchor_quat_w
         errors = {
             "anchor_pos": torch.norm(
@@ -385,8 +434,6 @@ class MotionCommand:
         )
 
     def seek(self, env_ids: torch.Tensor, frame: int) -> None:
-        """Moves the reference of envs to ``frame`` without a reset, as the viewer's
-        scrubber does."""
         self.set_time_steps(self.time_steps.index_fill(0, env_ids, frame))
 
     def reset_to_frame(self, env_ids: torch.Tensor, frame: int) -> None:
@@ -406,15 +453,139 @@ class MotionCommand:
         )
         self._write_external_force(env_ids, ref.root_quat)
 
+    def debug_vis(self, visualizer: DebugVisualizer) -> None:
+        """Draws the reference and the force command of the shown envs."""
+        env_indices = visualizer.get_env_indices(self.env.num_envs)
+        if not self.debug_vis_enabled or not env_indices:
+            return
+        self.draw_forces(visualizer, env_indices)
+        if self.viz_mode == "ghost":
+            self.draw_ghost(visualizer, env_indices)
+        else:
+            self.draw_frames(visualizer, env_indices)
+
+    def draw_ghost(
+        self, visualizer: DebugVisualizer, env_indices: Sequence[int]
+    ) -> None:
+        """Draws the tracked reference frame as a ghost robot."""
+        model = self.ghost_model()
+        indexing = self.entity.indexing
+        root_q = indexing.free_joint_q_adr.cpu().numpy()
+        joint_q = indexing.joint_q_adr.cpu().numpy()
+        ref = self.motion.gen[self.time_steps]
+        root_pos = (ref.root_pos + self.env.env_origins).cpu().numpy()
+        root_quat = ref.root_quat.cpu().numpy()
+        joint_pos = ref.joint_pos.cpu().numpy()
+        for i in env_indices:
+            qpos = np.zeros(model.nq)
+            qpos[root_q[0:3]] = root_pos[i]
+            qpos[root_q[3:7]] = root_quat[i]
+            qpos[joint_q] = joint_pos[i]
+            visualizer.add_ghost_mesh(qpos, model=model, label=f"ghost_{i}")
+
+    def draw_frames(
+        self, visualizer: DebugVisualizer, env_indices: Sequence[int]
+    ) -> None:
+        """Draws the reference and robot frames of the tracked bodies."""
+        ref_pos = self.body_pos_w.cpu().numpy()
+        ref_rot = matrix_from_quat(self.body_quat_w).cpu().numpy()
+        robot_pos = self.robot_body_pos_w.cpu().numpy()
+        robot_rot = matrix_from_quat(self.robot_body_quat_w).cpu().numpy()
+        for i in env_indices:
+            for j, name in enumerate(self.body_names):
+                visualizer.add_frame(
+                    position=ref_pos[i, j],
+                    rotation_matrix=ref_rot[i, j],
+                    scale=0.08,
+                    label=f"desired_{name}_{i}",
+                    axis_colors=_DESIRED_FRAME_COLORS,
+                )
+                visualizer.add_frame(
+                    position=robot_pos[i, j],
+                    rotation_matrix=robot_rot[i, j],
+                    scale=0.12,
+                    label=f"current_{name}_{i}",
+                )
+
+    def draw_forces(
+        self, visualizer: DebugVisualizer, env_indices: Sequence[int]
+    ) -> None:
+        """Draws each force body's commanded force as an arrow from its CoM."""
+        start = self.env.robot.body_com_pos_w[:, self.force_body_ids].cpu().numpy()
+        force = (-self.external_force_w).cpu().numpy()
+        for i in env_indices:
+            for j, name in enumerate(self.force_body_names):
+                if np.linalg.norm(force[i, j]) < 1e-3:
+                    continue
+                visualizer.add_arrow(
+                    start[i, j],
+                    start[i, j] + self.force_length * force[i, j],
+                    color=_FORCE_COLOR,
+                    label=f"force_{name}_{i}",
+                )
+
+    def ghost_model(self) -> Any:
+        """The MuJoCo model with hidden collision geoms, the rest in ``ghost_color``."""
+        if self._ghost_model is None:
+            model = copy.deepcopy(cast("SimEnv", self.env).sim.mj_model)
+            for gi in range(model.ngeom):
+                if model.geom_contype[gi] != 0 or model.geom_conaffinity[gi] != 0:
+                    model.geom_rgba[gi, 3] = 0
+                else:
+                    model.geom_rgba[gi] = self.ghost_color
+            self._ghost_model = model
+        return self._ghost_model
+
+    def create_gui(
+        self,
+        name: str,
+        server: viser.ViserServer,
+        get_env_idx: Callable[[], int],
+        on_change: Callable[[], None] | None = None,
+        request_action: Callable[[str, Any], None] | None = None,
+    ) -> None:
+        """Creates the motion frame scrubber in the Viser viewer."""
+        max_frame = int(self.motion.time_step_total) - 1
+        with server.gui.add_folder(name.capitalize()):
+            scrubber = server.gui.add_slider(
+                "Frame", min=0, max=max_frame, step=1, initial_value=0
+            )
+
+            @scrubber.on_update
+            def _(_) -> None:
+                env_ids = torch.tensor([get_env_idx()], device=self.time_steps.device)
+                self.seek(env_ids, int(scrubber.value))
+                if on_change is not None:
+                    on_change()
+
+            all_envs = server.gui.add_checkbox("All envs", initial_value=True)
+            start = server.gui.add_button("Start Here")
+
+            @start.on_click
+            def _(_) -> None:
+                if request_action is not None:
+                    request_action(
+                        "CUSTOM", {"type": "gui_reset", "all_envs": all_envs.value}
+                    )
+
+        self._scrubber_handles = (scrubber, all_envs, start)
+        self.on_viewer_pause(False)
+
+    def on_viewer_pause(self, paused: bool) -> None:
+        """Enables the scrubber while the viewer is paused."""
+        for handle in self._scrubber_handles:
+            handle.disabled = not paused
+
+    def apply_gui_reset(self, env_ids: torch.Tensor) -> bool:
+        """Places envs on the reference state of the scrubber frame."""
+        if not self._scrubber_handles:
+            return False
+        self.reset_to_frame(env_ids, int(self._scrubber_handles[0].value))
+        cast("SimEnv", self.env).sim.forward()
+        return True
+
     def log(self) -> dict[str, float]:
         return {} if self.sampler is None else self.sampler.log()
-
-    def state_dict(self) -> dict[str, Any]:
-        return {} if self.sampler is None else self.sampler.state_dict()
-
-    def load_state_dict(self, state: dict[str, Any]) -> None:
-        if self.sampler is not None:
-            self.sampler.load_state_dict(state)
 
     def _write_reference_state_to_sim(
         self,

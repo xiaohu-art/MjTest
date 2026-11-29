@@ -28,8 +28,7 @@ class GenCoords:
 
     @classmethod
     def from_entity(cls, entity: Entity, env_origins: torch.Tensor) -> GenCoords:
-        """Reads an mjlab entity's coordinates from qpos and qvel, which are
-        current without a ``sim.forward()``.
+        """Reads the coordinates from qpos and qvel; needs no ``sim.forward()``.
 
         Args:
             entity: The floating-base entity.
@@ -182,9 +181,8 @@ class ForwardKinematics:
         root_ang_vel: torch.Tensor,
         joint_vel: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Positions ``(..., R, 3)``, wxyz quaternions ``(..., R, 4)``, linear and
-        angular velocities ``(..., R, 3)`` of the ``R`` bodies, in the world frame,
-        from the root link's world pose and velocity and the joints ``(..., J)``."""
+        """World-frame positions, wxyz quaternions and linear and angular velocities
+        of the R bodies."""
         joint_pos, joint_vel = (
             torch.nn.functional.pad(x, (0, 1)) for x in (joint_pos, joint_vel)
         )
@@ -352,9 +350,7 @@ class KinematicModel:
 
     @torch.compile
     def generalized_force(self, gen: GenCoords, force_w: torch.Tensor) -> torch.Tensor:
-        """``J(q)ᵀ F`` of world-frame forces ``(..., K, 3)`` at the CoMs of the K
-        bodies: the root force and torque in the root frame, then the joint torques,
-        (..., 6 + J)."""
+        """``J(q)ᵀ F`` of world-frame forces at the K bodies' CoMs, (..., 6 + J)."""
         return self.fk.generalized_force(gen.root_quat, gen.joint_pos, force_w)
 
 

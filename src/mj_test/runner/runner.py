@@ -15,9 +15,9 @@ from torch.utils.tensorboard import SummaryWriter
 
 from mj_test.envs.imagination_env import ImaginationEnv
 from mj_test.envs.sim_env import SimEnv
-from mj_test.mdp.commands.teacher import MotionCommand
-from mj_test.policy.teacher.learner import ActorCriticPolicyLearner
-from mj_test.policy.teacher.networks import Actor, Critic
+from mj_test.mdp.commands import MotionCommand
+from mj_test.policy.learner import ActorCriticPolicyLearner
+from mj_test.policy.networks import Actor, Critic
 from mj_test.runner.replay_buffer import ReplayBuffer
 from mj_test.utils.forward_kinematics import GenCoords, KinematicModel
 from mj_test.wm.dynamics import Dynamics
@@ -87,12 +87,14 @@ class Runner:
                 "force": command.external_force_w,
                 "prev_action": action,
                 "action": action,
+                "history": self.history_frames(),
                 "terminated": done,
                 "truncated": done,
             },
             batch_size=[env.num_envs],
         )
         self.buffer = ReplayBuffer(row, cfg.buffer_size, self.device)
+        self.window = max(env.history_length.values(), default=1)
         self.wm_learner = WorldModelLearner(self.dynamics, cfg.wm)
         self.imagination = ImaginationEnv(env, self.dynamics, cfg.termination_softness)
         self.policy_learner = ActorCriticPolicyLearner(
@@ -131,7 +133,7 @@ class Runner:
                 timer["world_model"] += self._now() - start
                 start = self._now()
                 losses |= self.policy_learner.update(
-                    self.buffer.sample(1, cfg.policy.batch_size).squeeze(1)
+                    self.policy_starts(cfg.policy.batch_size)
                     for _ in range(cfg.policy.num_batches)
                 )
                 timer["policy"] += self._now() - start
@@ -156,6 +158,7 @@ class Runner:
         force_cmd = command.force_cmd
         force = command.external_force_w  # Applied in the simulation this step.
         prev_action = env.action_term.action
+        history = self.history_frames()
         obs = self.obs
         action = self.actor(obs)
         action = action + self.cfg.action_noise * torch.randn_like(action)
@@ -171,6 +174,7 @@ class Runner:
                     "force": force,
                     "prev_action": prev_action,
                     "action": action,
+                    "history": history,
                     "terminated": terminated & ~truncated,  # Falls only.
                     "truncated": truncated,
                 },
@@ -180,6 +184,24 @@ class Runner:
         self.wm_learner.update_normalization(gen, action)
         self.actor.update_normalization(obs)
         self.critic.update_normalization(obs)
+
+    def history_frames(self) -> TensorDict:
+        """The current frame of each history group, (B, D)."""
+        frames = {group: ring[:, -1] for group, ring in self.env.history.items()}
+        return TensorDict(frames, batch_size=[self.env.num_envs])
+
+    def policy_starts(self, batch_size: int) -> TensorDict:
+        """Rollout starts with each history group's past frames, (B, length - 1, D)."""
+        windows = self.buffer.sample_causal(self.window, batch_size)
+        start = windows[:, -1]
+        start["history"] = TensorDict(
+            {
+                group: windows["history", group][:, self.window - length : -1]
+                for group, length in self.env.history_length.items()
+            },
+            batch_size=[batch_size],
+        )
+        return start
 
     def save(self) -> None:
         """Saves the training state to ``model_<iteration>.pt`` in the log
@@ -197,33 +219,23 @@ class Runner:
                 name: [optimizer.state_dict() for optimizer in optimizers]
                 for name, optimizers in self._optimizers().items()
             },
-            **self.env.command.state_dict(),
         }
         path = self.log_dir / f"model_{self.iteration}.pt"
         torch.save(checkpoint, path.with_suffix(".tmp"))
         path.with_suffix(".tmp").replace(path)
 
-    def load(self, path: Path, networks_only: bool = False) -> None:
-        """Loads a checkpoint written by ``save``.
-
-        Args:
-            path: Path of the checkpoint.
-            networks_only: Whether to load only the networks and their normalizers,
-                keeping the current optimizers, reset distribution and iteration.
-        """
+    def load(self, path: Path) -> None:
+        """Loads a checkpoint written by ``save``."""
         checkpoint = torch.load(path, map_location=self.device, weights_only=True)
         self._check_metadata(path, checkpoint)
         self.dynamics.load_state_dict(self._dynamics_state(path, checkpoint))
         self.env.sim_context.load_state_dict(checkpoint["sim_context"])
         self.actor.load_state_dict(checkpoint["actor"])
         self.critic.load_state_dict(checkpoint["critic"])
-        if networks_only:
-            return
         for name, optimizers in self._optimizers().items():
             states = checkpoint["optimizers"][name]
             for optimizer, state in zip(optimizers, states, strict=True):
                 optimizer.load_state_dict(state)
-        self.env.command.load_state_dict(checkpoint)
         self.iteration = checkpoint["iteration"]
 
     def get_inference_policy(self) -> Callable[[TensorDict], torch.Tensor]:
@@ -272,11 +284,7 @@ class Runner:
     def _dynamics_state(
         self, path: Path, checkpoint: dict[str, Any]
     ) -> dict[str, torch.Tensor]:
-        """Returns the saved dynamics state without the action map of old checkpoints.
-
-        Checkpoints written before ``JointPositionAction`` kept the action scale and offset
-        in the dynamics. They must match the env's, which the dynamics now uses.
-        """
+        """The saved dynamics state, without a legacy action scale and offset."""
         state = dict(checkpoint["dynamics"])
         targets = self.dynamics.action_term
         for key, value in (

@@ -215,6 +215,7 @@ class SimEnv(Env):
         if len(env_ids) > 0:
             self._reset_idx(env_ids)
             self.sim.forward()  # The observations read the reset states.
+        self.update_history(ended)
         return (
             self.observations(),
             self.reward_buf,
@@ -233,7 +234,12 @@ class SimEnv(Env):
             env_ids = torch.arange(self.num_envs, device=self.device)
         self._reset_idx(env_ids)
         self.sim.forward()
+        self.reset_history(env_ids)
         return self.observations(), {}
+
+    def reset_history(self, env_ids: torch.Tensor) -> None:
+        fresh = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.update_history(fresh.index_fill_(0, env_ids, True), shift=False)
 
     def pop_log(self) -> dict[str, float]:
         log = self.stats.pop() | self.command.log()
