@@ -76,10 +76,11 @@ env:
       yaw: [-0.78, 0.78]
     joint_position_range: [-0.1, 0.1]
     force:
-      body_names: [
-        left_wrist_yaw_link, right_wrist_yaw_link,
-      ]
-      magnitude_range: [0.0, 50.0]  # N
+      max_magnitude:  
+        torso_link: 100.0
+        .*_shoulder_yaw_link: 60.0
+        .*_elbow_link: 50.0
+        .*_wrist_yaw_link: 50.0
     num_goal_frames: 10
     goal_frame_stride: 5
     sampler:
@@ -110,14 +111,22 @@ env:
         actions:           { func: last_action }
     goal:
       terms:
-        motion: { func: motion_goal }
-        body_error: { func: motion_body_error }
+        # Sparse keypoints; heights relative to the pelvis.
+        body_error:
+          func: motion_body_error
+          params:
+            keypoints: [
+              pelvis, 
+              left_wrist_yaw_link, right_wrist_yaw_link,
+              left_ankle_roll_link, right_ankle_roll_link,
+            ]
+            align_height: true
         force:  { func: force_command, params: { scale: 50.0 } }  # N
     critic:
       terms:
         state:   { func: robot_local_state }
         goal:    { func: motion_goal }
-        body_error: { func: motion_body_error }
+        body_error: { func: motion_body_error, params: { keypoints: null, align_height: false } }
         sim_ctx: { func: sim_ctx }
         force:   { func: force_command, params: { scale: 50.0 } }  # N
 
@@ -143,8 +152,8 @@ env:
     force:
       func: force_levels
       params:
-        initial_max: 10.0  # N
-        step: 5.0
+        initial_level: 0.1
+        step: 0.1
         interval: 500
         promote_ratio: 0.75
 

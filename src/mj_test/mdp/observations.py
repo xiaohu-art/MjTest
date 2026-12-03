@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import torch
+import torch.nn.functional as F
 from mjlab.utils.lab_api.math import (
     matrix_from_quat,
     quat_apply_inverse,
@@ -64,14 +65,29 @@ def motion_goal(env: Env) -> torch.Tensor:
     return env.command.goal()
 
 
-def motion_body_error(env: Env) -> torch.Tensor:
-    """Pose errors of the command's tracked bodies over the goal window.
-    shape (B, num_goal_frames * N * 9).
+def motion_body_error(
+    env: Env, keypoints: list[str] | None, align_height: bool
+) -> torch.Tensor:
+    """Pose errors of tracked bodies over the goal window.
+
+    Returns:
+        shape (B, num_goal_frames * K * 9), all positions first, then all rotations.
     """
     cmd = env.command
     ref_pos = cmd._body_pos_w + env.env_origins[:, None, None]
     ref_quat = cmd._body_quat_w
     pos, quat = cmd.robot_body_pos_w, cmd.robot_body_quat_w
+    if keypoints is not None:
+        # Integer indices only: an index list is copied to the device on each call.
+        ids = [cmd.body_names.index(name) for name in keypoints]
+        ref_pos = torch.stack([ref_pos[:, :, i] for i in ids], dim=2)
+        ref_quat = torch.stack([ref_quat[:, :, i] for i in ids], dim=2)
+        pos = torch.stack([pos[:, i] for i in ids], dim=1)
+        quat = torch.stack([quat[:, i] for i in ids], dim=1)
+    if align_height:
+        # Robot pelvis height minus ref motion pelvis height.
+        height = env.robot.root_link_pos_w[:, 2] - cmd.anchor_pos_w[:, 2]
+        ref_pos = ref_pos + F.pad(height[:, None], (2, 0))[:, None, None]
     root_quat = env.robot.root_link_quat_w[:, None, None].expand_as(ref_quat)
     pos_error = quat_apply_inverse(root_quat, ref_pos - pos[:, None])
     rot_error = quat_mul(quat_inv(quat)[:, None].expand_as(ref_quat), ref_quat)

@@ -16,6 +16,7 @@ from mjlab.utils.lab_api.math import (
     subtract_frame_transforms,
     yaw_quat,
 )
+from mjlab.utils.lab_api.string import resolve_matching_names_values
 from omegaconf import DictConfig
 
 from mj_test.utils.forward_kinematics import GenCoords, KinematicModel
@@ -122,15 +123,17 @@ class MotionCommand:
         self.body_ids = torch.tensor(body_ids, dtype=torch.long, device=env.device)
         self.anchor_id = body_ids[0]
 
-        self.force_body_names = tuple(cfg.force.body_names)
-        self.force_body_ids = self.entity.find_bodies(
-            self.force_body_names, preserve_order=True
-        )[0]
-        self.force_magnitude_range = tuple(float(v) for v in cfg.force.magnitude_range)
+        ids, names, max_magnitude = resolve_matching_names_values(
+            dict(cfg.force.max_magnitude), self.entity.body_names
+        )
+        self.force_body_ids = ids
+        self.force_body_names = tuple(names)
+        self.force_max_magnitude = torch.tensor(
+            [float(v) for v in max_magnitude], device=env.device
+        )
         self.force_cmd = torch.zeros(n, len(self.force_body_ids), 3, device=env.device)
 
-        # Upper bound of the sampled magnitude.
-        self.force_max = self.force_magnitude_range[1]
+        self.force_level = 1.0
 
         kinematics = KinematicModel.from_entity(
             env.sim.mj_model, self.entity, self.body_names
@@ -417,8 +420,8 @@ class MotionCommand:
         device = self.force_cmd.device
         direction = torch.randn(shape, device=device)
         direction = direction / direction.norm(dim=-1, keepdim=True)
-        lo = self.force_magnitude_range[0]
-        magnitude = sample_uniform(lo, self.force_max, (*shape[:2], 1), device=device)
+        high = self.force_level * self.force_max_magnitude[:, None]
+        magnitude = sample_uniform(0.0, high, (*shape[:2], 1), device=device)
         return direction * magnitude
 
     def _write_external_force(

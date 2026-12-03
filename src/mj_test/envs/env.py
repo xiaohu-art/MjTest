@@ -5,11 +5,11 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import torch
 from mjlab.utils.noise import NoiseCfg, UniformNoiseCfg
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from tensordict import TensorDict
 
 from mj_test import mdp
@@ -48,9 +48,11 @@ def observation_group(cfg: DictConfig) -> dict[str, ObservationTerm]:
     terms = {}
     for name, term in cfg.terms.items():
         noise = term.get("noise") if noisy else None
+        # Plain containers.
+        params = OmegaConf.to_container(term.params) if "params" in term else {}
         terms[name] = ObservationTerm(
             getattr(mdp, term.func),
-            dict(term.get("params", {})),
+            cast(dict[str, Any], params),
             None if noise is None else UniformNoiseCfg(n_min=noise[0], n_max=noise[1]),
         )
     return terms
